@@ -24,22 +24,42 @@ test.after(() => {
 const get = (path, cookie = '') =>
   fetch(`${base}${path}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
 
-const post = (path, body, cookie = '') =>
+/** بيجيب توكن الفورم من صفحة، وبيستخدمه في أي POST. */
+async function csrfFrom(path = '/login') {
+  const response = await fetch(`${base}${path}`, { redirect: 'manual' });
+  const html = await response.text();
+  const cookies = (response.headers.getSetCookie?.() ?? []).map((value) => value.split(';')[0]);
+  const cookie = cookies.find((value) => value.startsWith('csrf=')) ?? '';
+  const token = /name="_csrf" value="([a-f0-9]{64})"/.exec(html)?.[1] ?? '';
+  return { cookie, token };
+}
+
+const post = (path, body, jar = '') =>
   fetch(`${base}${path}`, {
     method: 'POST',
     redirect: 'manual',
     headers: {
       'content-type': 'application/x-www-form-urlencoded',
-      ...(cookie ? { cookie } : {}),
+      ...(jar ? { cookie: jar } : {}),
     },
     body: new URLSearchParams(body).toString(),
   });
 
 const cookieFrom = (response) => {
   const raw = response.headers.getSetCookie?.() ?? [];
-  const first = raw[0] ?? '';
+  const first = raw.find((value) => value.startsWith('sid=')) ?? raw[0] ?? '';
   return first.split(';')[0];
 };
+
+/** تسجيل حساب ويرجّع الكوكيز (csrf + sid) للاستخدام في الطلبات اللي بعده. */
+async function signup(email, password = 'password123') {
+  const { cookie, token } = await csrfFrom('/signup');
+  const response = await post('/signup', { email, password, _csrf: token }, cookie);
+  const sid = cookieFrom(response);
+  return { jar: `${cookie}; ${sid}`, status: response.status, response, token };
+}
+
+// الحاسبة ---------------------------------------------------------------
 
 test('الصفحة الرئيسية بتشتغل وبتعرض جدول الشرائح', async () => {
   const response = await get('/');
@@ -81,86 +101,109 @@ test('صفحة التعريفة فيها الأسعار والمصادر', async
   assert.match(html, /sfegypt/);
 });
 
+// الحساب ---------------------------------------------------------------
+
 test('التسجيل بيعمل جلسة ويفتح شهوري', async () => {
-  const response = await post('/signup', { email: 'sara@example.com', password: 'password123' });
-  assert.equal(response.status, 303);
-  const cookie = cookieFrom(response);
-  assert.match(cookie, /^sid=/);
-  const track = await get('/track', cookie);
+  const { jar, status } = await signup('sara@example.com');
+  assert.equal(status, 303);
+  const track = await get('/track', jar);
   assert.equal(track.status, 200);
   assert.match(await track.text(), /شهوري/);
 });
 
 test('حفظ شهر بيظهر بفاتورته والفرق عن الشهر اللي قبله', async () => {
-  const signup = await post('/signup', { email: 'omar@example.com', password: 'password123' });
-  const cookie = cookieFrom(signup);
-
-  const first = await post('/readings', { month: '2026-10', kwh: '200', m3: '30' }, cookie);
+  const { jar, token } = await signup('omar@example.com');
+  const first = await post(
+    '/readings',
+    { month: '10', year: '2026', kwh: '200', m3: '30', _csrf: token },
+    jar
+  );
   assert.equal(first.status, 303);
-  await post('/readings', { month: '2026-11', kwh: '250', m3: '0' }, cookie);
+  await post('/readings', { month: '11', year: '2026', kwh: '250', m3: '0', _csrf: token }, jar);
 
-  const html = await (await get('/track', cookie)).text();
+  const html = await (await get('/track', jar)).text();
   assert.match(html, /نوفمبر 2026/);
   assert.match(html, /290\.88/);
-  assert.match(html, /196\.08/); // 200 ك.و.س
+  assert.match(html, /196\.08/);
   assert.match(html, /زيادة/);
 });
 
 test('نفس الشهر بيتحدث مش بيتكرر', async () => {
-  const signup = await post('/signup', { email: 'mona@example.com', password: 'password123' });
-  const cookie = cookieFrom(signup);
-  await post('/readings', { month: '2026-11', kwh: '100' }, cookie);
-  await post('/readings', { month: '2026-11', kwh: '150' }, cookie);
-  const html = await (await get('/track', cookie)).text();
+  const { jar, token } = await signup('mona@example.com');
+  await post('/readings', { month: '11', year: '2026', kwh: '100', _csrf: token }, jar);
+  await post('/readings', { month: '11', year: '2026', kwh: '150', _csrf: token }, jar);
+  const html = await (await get('/track', jar)).text();
   assert.equal((html.match(/\/readings\/\d+\/delete/g) ?? []).length, 1);
-  assert.match(html, /142\.88/); // 150 ك.و.س = 130.88 + 12 رسوم خدمة
+  assert.match(html, /142\.88/);
 });
 
 test('مستخدم تاني مبيشوفش شهور غيره ومبيقدرش يمسحها', async () => {
-  const a = cookieFrom(await post('/signup', { email: 'a@example.com', password: 'password123' }));
-  await post('/readings', { month: '2026-09', kwh: '300' }, a);
-  const trackA = await (await get('/track', a)).text();
+  const a = await signup('a@example.com');
+  await post('/readings', { month: '9', year: '2026', kwh: '300', _csrf: a.token }, a.jar);
+  const trackA = await (await get('/track', a.jar)).text();
   const id = /\/readings\/(\d+)\/delete/.exec(trackA)?.[1];
   assert.ok(id);
 
-  const b = cookieFrom(await post('/signup', { email: 'b@example.com', password: 'password123' }));
-  const deleteAsB = await post(`/readings/${id}/delete`, {}, b);
+  const b = await signup('b@example.com');
+  const deleteAsB = await post(`/readings/${id}/delete`, { _csrf: b.token }, b.jar);
   assert.equal(deleteAsB.status, 303);
 
-  const stillThere = await (await get('/track', a)).text();
+  const stillThere = await (await get('/track', a.jar)).text();
   assert.match(stillThere, /سبتمبر 2026/);
 });
 
 test('مسح الحساب محتاج كلمة المرور الصح', async () => {
-  const cookie = cookieFrom(await post('/signup', { email: 'kareem@example.com', password: 'password123' }));
-  await post('/readings', { month: '2026-12', kwh: '120' }, cookie);
+  const { jar, token } = await signup('kareem@example.com');
+  await post('/readings', { month: '12', year: '2026', kwh: '120', _csrf: token }, jar);
 
-  const wrong = await post('/account/delete', { password: 'not-the-password' }, cookie);
+  const wrong = await post('/account/delete', { password: 'not-the-password', _csrf: token }, jar);
   assert.equal(wrong.status, 403);
-  assert.equal((await get('/track', cookie)).status, 200);
+  assert.equal((await get('/track', jar)).status, 200);
 
-  const right = await post('/account/delete', { password: 'password123' }, cookie);
+  const right = await post('/account/delete', { password: 'password123', _csrf: token }, jar);
   assert.equal(right.status, 303);
-  const after = await get('/track', cookie);
-  assert.equal(after.status, 303); // الجلسة اتمسحت
+  assert.equal((await get('/track', jar)).status, 303);
 });
 
 test('إيميل مكرر بيترفض', async () => {
-  await post('/signup', { email: 'dup@example.com', password: 'password123' });
-  const again = await post('/signup', { email: 'dup@example.com', password: 'password123' });
+  await signup('dup@example.com');
+  const again = await signup('dup@example.com');
   assert.equal(again.status, 409);
 });
 
 test('كلمة مرور قصيرة بتترفض', async () => {
-  const response = await post('/signup', { email: 'short@example.com', password: '123' });
+  const { cookie, token } = await csrfFrom('/signup');
+  const response = await post(
+    '/signup',
+    { email: 'short@example.com', password: '123', _csrf: token },
+    cookie
+  );
   assert.equal(response.status, 400);
   assert.match(await response.text(), /8 حروف/);
 });
 
-test('دخول بكلمة غلط بيترفض', async () => {
-  await post('/signup', { email: 'login@example.com', password: 'password123' });
-  const response = await post('/login', { email: 'login@example.com', password: 'wrong-password' });
-  assert.equal(response.status, 401);
+test('الدخول الغلط بيرد بنفس الرسالة سواء الإيميل موجود أو لأ', async () => {
+  await signup('login@example.com');
+  const { cookie, token } = await csrfFrom('/login');
+
+  const wrongPassword = await post(
+    '/login',
+    { email: 'login@example.com', password: 'wrong-password', _csrf: token },
+    cookie
+  );
+  const unknownEmail = await post(
+    '/login',
+    { email: 'ghost@example.com', password: 'whatever12', _csrf: token },
+    cookie
+  );
+
+  assert.equal(wrongPassword.status, 401);
+  assert.equal(unknownEmail.status, 401);
+  const a = await wrongPassword.text();
+  const b = await unknownEmail.text();
+  assert.match(a, /الإيميل أو كلمة المرور مش صح/);
+  assert.match(b, /الإيميل أو كلمة المرور مش صح/);
+  assert.equal(a.includes('login@example.com'), b.includes('ghost@example.com'));
 });
 
 test('شهوري من غير جلسة بيروح للدخول', async () => {
@@ -181,4 +224,77 @@ test('healthz بيرد', async () => {
   const response = await get('/healthz');
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true });
+});
+
+// الحمايات ---------------------------------------------------------------
+
+test('كل فورم POST فيه توكن CSRF', async () => {
+  const { token } = await csrfFrom('/login');
+  assert.equal(token.length, 64);
+  const { jar } = await signup('csrfcheck@example.com');
+  const track = await (await get('/track', jar)).text();
+  const forms = track.match(/<form[^>]*method="post"[^>]*>/g) ?? [];
+  assert.ok(forms.length >= 3);
+  assert.equal((track.match(/name="_csrf"/g) ?? []).length, forms.length);
+});
+
+test('POST من غير توكن أو بتوكن غلط بيترفض', async () => {
+  const missing = await post('/login', { email: 'x@example.com', password: 'password123' });
+  assert.equal(missing.status, 403);
+
+  const { cookie } = await csrfFrom('/login');
+  const forged = await post(
+    '/login',
+    { email: 'x@example.com', password: 'password123', _csrf: 'a'.repeat(64) },
+    cookie
+  );
+  assert.equal(forged.status, 403);
+});
+
+test('الردود فيها هيدرات الحماية', async () => {
+  const response = await get('/');
+  assert.match(response.headers.get('content-security-policy') ?? '', /default-src 'self'/);
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('referrer-policy'), 'same-origin');
+  assert.equal(response.headers.get('x-powered-by'), null);
+  assert.equal(response.headers.get('strict-transport-security'), null);
+});
+
+test('كوكي الجلسة HttpOnly وSameSite', async () => {
+  const { cookie, token } = await csrfFrom('/signup');
+  const response = await post(
+    '/signup',
+    { email: 'cookie@example.com', password: 'password123', _csrf: token },
+    cookie
+  );
+  const raw = (response.headers.getSetCookie?.() ?? []).join(' | ');
+  assert.match(raw, /sid=[a-f0-9]{64}/);
+  assert.match(raw, /HttpOnly/i);
+  assert.match(raw, /SameSite=Lax/i);
+});
+
+test('محاولات الدخول محدودة', async () => {
+  const { cookie, token } = await csrfFrom('/login');
+  let last = 0;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const response = await post(
+      '/login',
+      { email: 'brute@example.com', password: `wrong-${attempt}`, _csrf: token },
+      cookie
+    );
+    last = response.status;
+    if (last === 429) break;
+  }
+  assert.equal(last, 429);
+});
+
+test('كلمة المرور مخزنة كـ scrypt hash مش نص', async () => {
+  const { jar } = await signup('hash@example.com', 'plaintext-check-123');
+  assert.ok(jar);
+  const { openDb, findUserByEmail } = await import('../src/db.js');
+  const db = await openDb({ url: `file:${join(dir, 'test.db')}` });
+  const user = await findUserByEmail(db, 'hash@example.com');
+  assert.match(user.password_hash, /^scrypt\$[a-f0-9]{32}\$[a-f0-9]{128}$/);
+  assert.ok(!user.password_hash.includes('plaintext-check-123'));
 });

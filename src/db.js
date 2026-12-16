@@ -1,32 +1,7 @@
 import { createClient } from '@libsql/client';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-
-const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS users (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    email         TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    created_at    TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS sessions (
-    token      TEXT PRIMARY KEY,
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS readings (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    month      TEXT NOT NULL,
-    kwh        REAL NOT NULL DEFAULT 0,
-    m3         REAL NOT NULL DEFAULT 0,
-    note       TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE (user_id, month)
-  )`,
-  'CREATE INDEX IF NOT EXISTS idx_readings_user ON readings(user_id)',
-];
+import { migrate } from './migrations.js';
 
 const now = () => new Date().toISOString();
 
@@ -37,7 +12,7 @@ export async function openDb({ url, authToken } = {}) {
     if (path && !path.startsWith(':memory:')) mkdirSync(dirname(path), { recursive: true });
   }
   const client = createClient({ url: target, authToken: authToken ?? process.env.TURSO_AUTH_TOKEN });
-  for (const statement of SCHEMA) await client.execute(statement);
+  await migrate(client);
   return client;
 }
 

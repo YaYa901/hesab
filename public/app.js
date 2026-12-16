@@ -173,3 +173,93 @@ document.querySelectorAll('form[data-confirm]').forEach((form) => {
 });
 
 if (form) recompute();
+
+// صفحة الشهور -----------------------------------------------------------
+// الحفظ والحذف بيمشوا على الـ API (JSON)، والجدول والإحصاءات والرسم البياني
+// بيتعاد رسمهم من GET /api/readings من غير ما الصفحة تتعاد. الفورمات نفسها
+// بتفضل شغالة من غير جافاسكريبت لأنها بتبعت لنفس المسارات على السيرفر.
+
+import { enrich, monthLabel, renderChart, renderStats, renderTable } from '/track-view.js';
+
+const readingForm = document.querySelector('form.reading-form[action="/readings"]');
+const csrfToken = readingForm?.querySelector('input[name="_csrf"]')?.value ?? '';
+
+function toast(message, isError = false) {
+  let box = document.getElementById('toast');
+  if (!box) {
+    box = document.createElement('p');
+    box.id = 'toast';
+    box.className = 'toast';
+    document.body.appendChild(box);
+  }
+  box.textContent = message;
+  box.classList.toggle('is-error', isError);
+  box.classList.add('is-visible');
+  clearTimeout(box._timer);
+  box._timer = setTimeout(() => box.classList.remove('is-visible'), 4000);
+}
+
+async function callApi(path, { method = 'GET', body } = {}) {
+  try {
+    const response = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'X-CSRF-Token': csrfToken,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await response.json().catch(() => ({ ok: false, message: 'حصل خطأ في الاتصال.' }));
+    return { ok: response.ok && data.ok !== false, data };
+  } catch {
+    return { ok: false, data: { ok: false, message: 'مفيش اتصال بالسيرفر.' } };
+  }
+}
+
+async function refreshReadings() {
+  const { ok, data } = await callApi('/api/readings');
+  if (!ok) return;
+  const enriched = enrich(data.readings);
+  const statRow = document.querySelector('.stat-row');
+  if (statRow) statRow.innerHTML = renderStats(enriched);
+  const tableHost = document.querySelector('#readings-table');
+  if (tableHost) tableHost.innerHTML = renderTable(enriched, csrfToken);
+  const chartHost = document.querySelector('#chart-host');
+  if (chartHost) chartHost.innerHTML = renderChart(enriched);
+}
+
+if (readingForm) {
+  readingForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = readingForm.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    const payload = Object.fromEntries(new FormData(readingForm).entries());
+    const { ok, data } = await callApi('/api/readings', { method: 'POST', body: payload });
+    if (button) button.disabled = false;
+    if (!ok) {
+      toast(data.message ?? 'مش عارف أحفظ الشهر.', true);
+      return;
+    }
+    readingForm.querySelectorAll('input[name="kwh"], input[name="m3"], input[name="note"]').forEach((input) => {
+      if (input.name !== 'm3') input.value = '';
+      else input.value = '';
+    });
+    await refreshReadings();
+    toast(`اتحفظ ${monthLabel(data.reading.month)}.`);
+  });
+
+  document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('form[data-delete]');
+    if (!form) return;
+    event.preventDefault();
+    const { ok, data } = await callApi(`/api/readings/${form.dataset.delete}/delete`, { method: 'POST' });
+    if (!ok) {
+      toast(data.message ?? 'مش عارف أحذف الشهر.', true);
+      return;
+    }
+    await refreshReadings();
+    toast('اتمسح الشهر.');
+  });
+}

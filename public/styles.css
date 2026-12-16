@@ -381,3 +381,24 @@ table { border-collapse: collapse; width: 100%; }
 
 .month-select { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0.4rem; }
 select.field-input { appearance: none; background-image: none; }
+
+/* رسالة سريعة بعد الحفظ أو الحذف */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.2rem;
+  transform: translate(-50%, 1rem);
+  background: #1f2a24;
+  color: #fff;
+  padding: 0.6rem 1rem;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  max-width: min(90vw, 460px);
+  text-align: center;
+  z-index: 10;
+}
+.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+.toast.is-error { background: #7a2b2b; }

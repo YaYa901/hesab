@@ -8,34 +8,19 @@ import {
   rateText,
 } from '../public/core/tariff.js';
 
-const AR_MONTHS = [
-  'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
-  'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
-];
-
-const AR_ORDINAL = [
-  'الأولى', 'التانية', 'التالتة', 'الرابعة', 'الخامسة', 'السادسة', 'السابعة',
-];
-
-const esc = (value) =>
-  String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-
-const money = (value) => `<span class="num" dir="ltr">${formatNumber(value)}</span> ج.م`;
-const plain = (value) => formatNumber(value);
-
-/** أرقام الاستهلاك: من غير كسور لو الرقم صحيح. */
-const unitsText = (value) => formatNumber(value, Number.isInteger(Number(value)) ? 0 : 2);
-
-export function monthLabel(month) {
-  const match = /^(\d{4})-(\d{2})$/.exec(String(month));
-  if (!match) return String(month);
-  return `${AR_MONTHS[Number(match[2]) - 1]} ${match[1]}`;
-}
+import {
+  AR_MONTHS,
+  AR_ORDINAL,
+  esc,
+  money,
+  monthLabel,
+  enrich,
+  renderChart,
+  renderRows,
+  renderStats,
+  renderTable,
+  unitsText,
+} from '../public/track-view.js';
 
 export function currentMonth(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
@@ -43,7 +28,7 @@ export function currentMonth(date = new Date()) {
 
 // الهيكل العام ----------------------------------------------------------
 
-function nav(user, active) {
+function nav(user, active, csrf = '') {
   const link = (href, label, key) =>
     `<a class="nav-link${active === key ? ' is-active' : ''}" href="${href}">${label}</a>`;
   return `<nav class="nav">
@@ -52,13 +37,13 @@ function nav(user, active) {
       ${user ? link('/track', 'شهوري', 'track') : ''}
       ${
         user
-          ? `<form class="inline" method="post" action="/logout"><button class="link-button" type="submit">خروج</button></form>`
+          ? `<form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link-button" type="submit">خروج</button></form>`
           : link('/login', 'دخول', 'login')
       }
     </nav>`;
 }
 
-function layout({ title, description, body, user, active, scripts = true }) {
+function layout({ title, description, body, user, active, csrf = '', scripts = true }) {
   return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
@@ -77,7 +62,7 @@ function layout({ title, description, body, user, active, scripts = true }) {
       <span class="brand-mark">حساب</span>
       <span class="brand-note">فاتورة الكهرباء والغاز</span>
     </a>
-    ${nav(user, active)}
+    ${nav(user, active, csrf)}
   </div>
 </header>
 <main class="wrap">
@@ -279,6 +264,7 @@ function tierTable(mode, activeTier = null) {
 
 export function homePage({
   user = null,
+  csrf = '',
   mode = 'electricity',
   unitsInput = '',
   extra = '',
@@ -337,13 +323,14 @@ export function homePage({
       'حاسبة فاتورة الكهرباء والغاز في مصر على تعريفة أغسطس 2026: تفصيل الشرائح، مقابل خدمة العملاء، والفرق قبل الشريحة اللي بعدها.',
     body,
     user,
+    csrf,
     active: 'calc',
   });
 }
 
 // صفحة التعريفة ---------------------------------------------------------
 
-export function tariffPage({ user = null }) {
+export function tariffPage({ user = null, csrf = '' }) {
   const body = `
   <section class="page-head">
     <h1>جدول التعريفة</h1>
@@ -374,6 +361,7 @@ export function tariffPage({ user = null }) {
     description: 'شرائح الكهرباء والغاز للمنازل في مصر بأرقامها ومصادرها، وآخر تاريخ مراجعة.',
     body,
     user,
+    csrf,
     active: 'tariff',
     scripts: false,
   });
@@ -381,87 +369,10 @@ export function tariffPage({ user = null }) {
 
 // متابعة الشهور ---------------------------------------------------------
 
-function chart(readings) {
-  const points = [...readings].slice(0, 12).reverse();
-  if (points.length === 0) return '';
-  const width = 760;
-  const height = 240;
-  const padX = 8;
-  const padTop = 24;
-  const padBottom = 34;
-  const innerW = width - padX * 2;
-  const innerH = height - padTop - padBottom;
-  const max = Math.max(...points.map((point) => point.bill.total), 1);
-  const slot = innerW / points.length;
-  const barW = Math.min(64, slot * 0.6);
+export function trackPage({ user, readings, csrf = '', error = '', notice = '' }) {
+  const enriched = enrich(readings);
+  const rows = renderRows(enriched, csrf);
 
-  const bars = points
-    .map((point, index) => {
-      const h = Math.max(2, (point.bill.total / max) * innerH);
-      const x = padX + slot * index + (slot - barW) / 2;
-      const y = padTop + innerH - h;
-      const label = monthLabel(point.month).split(' ')[0];
-      return `<g>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" class="bar"></rect>
-        <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" class="bar-value" text-anchor="middle">${plain(point.bill.total)}</text>
-        <text x="${(x + barW / 2).toFixed(1)}" y="${height - 12}" class="bar-label" text-anchor="middle">${esc(label)}</text>
-      </g>`;
-    })
-    .join('');
-
-  return `<section class="panel chart-panel"><svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="قيمة الفاتورة لكل شهر">
-    <line x1="${padX}" y1="${padTop + innerH}" x2="${width - padX}" y2="${padTop + innerH}" class="axis"></line>
-    ${bars}
-  </svg></section>`;
-}
-
-export function trackPage({ user, readings, error = '', notice = '' }) {
-  const enriched = readings.map((reading) => ({
-    ...reading,
-    bill: billFor(reading.kwh, ELECTRICITY),
-    gasBill: reading.m3 > 0 ? billFor(reading.m3, GAS) : null,
-  }));
-
-  const withBill = enriched.filter((item) => item.kwh > 0);
-  const average =
-    withBill.length > 0
-      ? withBill.reduce((sum, item) => sum + item.bill.total, 0) / withBill.length
-      : 0;
-  const highest = withBill.reduce(
-    (best, item) => (!best || item.bill.total > best.bill.total ? item : best),
-    null
-  );
-  const latest = enriched[0] ?? null;
-
-  const rows = enriched
-    .map((item, index) => {
-      const previous = enriched[index + 1];
-      const diff =
-        previous && previous.kwh > 0 && item.kwh > 0
-          ? item.bill.total - previous.bill.total
-          : null;
-      return `<tr>
-        <td>${esc(monthLabel(item.month))}</td>
-        <td class="num-cell"><span class="num" dir="ltr">${unitsText(item.kwh)}</span></td>
-        <td class="num-cell">${money(item.bill.consumption)}</td>
-        <td class="num-cell">${money(item.bill.serviceFee)}</td>
-        <td class="num-cell"><strong>${money(item.bill.total)}</strong></td>
-        <td class="num-cell ${diff === null ? 'muted' : diff > 0 ? 'diff-up' : 'diff-down'}">${
-          diff === null
-            ? '—'
-            : diff === 0
-              ? 'زي الشهر اللي فاته'
-              : `${diff > 0 ? 'زيادة' : 'نقص'} ${money(Math.abs(diff))}`
-        }</td>
-        <td class="num-cell muted">${item.m3 > 0 ? `<span class="num" dir="ltr">${unitsText(item.m3)}</span> م³` : '—'}</td>
-        <td class="row-actions">
-          <form method="post" action="/readings/${item.id}/delete" class="inline">
-            <button class="link-button danger" type="submit">حذف</button>
-          </form>
-        </td>
-      </tr>`;
-    })
-    .join('');
 
   const body = `
   <section class="page-head">
@@ -470,32 +381,12 @@ export function trackPage({ user, readings, error = '', notice = '' }) {
   </section>
   ${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
   ${error ? `<p class="notice notice-error">${esc(error)}</p>` : ''}
-  <section class="stat-row">
-    <div class="stat">
-      <p class="stat-label">آخر شهر</p>
-      <p class="stat-value">${latest ? money(latest.bill.total) : '—'}</p>
-      <p class="stat-note">${latest ? esc(monthLabel(latest.month)) : 'لسه مفيش شهور'}</p>
-    </div>
-    <div class="stat">
-      <p class="stat-label">المتوسط</p>
-      <p class="stat-value">${withBill.length > 0 ? money(average) : '—'}</p>
-      <p class="stat-note">${withBill.length > 0 ? `على ${withBill.length} ${withBill.length === 1 ? 'شهر' : 'شهور'}` : 'بيتحسب بعد أول شهر'}</p>
-    </div>
-    <div class="stat">
-      <p class="stat-label">أعلى شهر</p>
-      <p class="stat-value">${highest ? money(highest.bill.total) : '—'}</p>
-      <p class="stat-note">${highest ? esc(monthLabel(highest.month)) : '—'}</p>
-    </div>
-    <div class="stat">
-      <p class="stat-label">الشريحة دلوقتي</p>
-      <p class="stat-value">${latest && latest.kwh > 0 ? esc(AR_ORDINAL[latest.bill.tier]) : '—'}</p>
-      <p class="stat-note">${latest && latest.kwh > 0 ? esc(latest.bill.tierRange) + ' ك.و.س' : '—'}</p>
-    </div>
-  </section>
-  ${chart(withBill)}
+  <section class="stat-row">${renderStats(enriched)}</section>
+  <div id="chart-host">${renderChart(enriched)}</div>
   <section class="panel">
     <h2 class="panel-title">أضف شهر</h2>
     <form class="reading-form" method="post" action="/readings">
+      <input type="hidden" name="_csrf" value="${esc(csrf)}">
       <div class="field">
         <span>الشهر</span>
         <div class="month-select">
@@ -525,19 +416,13 @@ export function trackPage({ user, readings, error = '', notice = '' }) {
   </section>
   <section class="panel">
     <h2 class="panel-title">الجدول</h2>
-    ${
-      enriched.length === 0
-        ? `<p class="muted">مفيش شهور محفوظة. ابدأ بالشهر الحالي.</p>`
-        : `<div class="table-scroll"><table class="readings">
-            <thead><tr><th>الشهر</th><th>ك.و.س</th><th>الاستهلاك</th><th>خدمة العملاء</th><th>الإجمالي</th><th>الفرق</th><th>غاز</th><th></th></tr></thead>
-            <tbody>${rows}</tbody>
-          </table></div>`
-    }
+    <div id="readings-table">${renderTable(enriched, csrf)}</div>
   </section>
   <section class="panel danger-zone">
     <h2 class="panel-title">حسابك</h2>
     <p class="muted small">مسح الحساب بيمسح الإيميل وكل الشهور المحفوظة نهائيًا. محتاج تكتب كلمة المرور للتأكيد.</p>
     <form method="post" action="/account/delete" class="reading-form" data-confirm="مسح الحساب نهائيًا؟">
+      <input type="hidden" name="_csrf" value="${esc(csrf)}">
       <label class="field">
         <span>كلمة المرور</span>
         <input class="field-input" type="password" name="password" autocomplete="current-password" required>
@@ -551,13 +436,14 @@ export function trackPage({ user, readings, error = '', notice = '' }) {
     description: 'متابعة فاتورة الكهرباء شهر بشهر: الفرق بين الشهور، المتوسط، والشريحة الحالية.',
     body,
     user,
+    csrf,
     active: 'track',
   });
 }
 
 // الدخول والتسجيل -------------------------------------------------------
 
-export function authPage({ mode = 'login', error = '', email = '', notice = '' }) {
+export function authPage({ mode = 'login', csrf = '', error = '', email = '', notice = '' }) {
   const isLogin = mode === 'login';
   const body = `
   <section class="auth">
@@ -567,6 +453,7 @@ export function authPage({ mode = 'login', error = '', email = '', notice = '' }
       ${notice ? `<p class="notice">${esc(notice)}</p>` : ''}
       ${error ? `<p class="notice notice-error">${esc(error)}</p>` : ''}
       <form method="post" action="${isLogin ? '/login' : '/signup'}">
+        <input type="hidden" name="_csrf" value="${esc(csrf)}">
         <label class="field">
           <span>البريد الإلكتروني</span>
           <input class="field-input" type="email" name="email" value="${esc(email)}" autocomplete="email" required>
@@ -587,6 +474,7 @@ export function authPage({ mode = 'login', error = '', email = '', notice = '' }
     description: 'سجّل عشان تحفظ استهلاك كل شهر وتتابع فاتورتك.',
     body,
     user: null,
+    csrf,
     active: 'login',
     scripts: false,
   });
@@ -594,7 +482,7 @@ export function authPage({ mode = 'login', error = '', email = '', notice = '' }
 
 // الخصوصية وصفحة 404 ---------------------------------------------------
 
-export function privacyPage({ user = null }) {
+export function privacyPage({ user = null, csrf = '' }) {
   const body = `
   <section class="page-head">
     <h1>الخصوصية</h1>
@@ -622,12 +510,13 @@ export function privacyPage({ user = null }) {
     description: 'إيه اللي بيتخزن في حساب، وإزاي يتمسح.',
     body,
     user,
+    csrf,
     active: '',
     scripts: false,
   });
 }
 
-export function notFoundPage({ user = null }) {
+export function notFoundPage({ user = null, csrf = '' }) {
   const body = `<section class="page-head">
     <h1>الصفحة مش موجودة</h1>
     <p class="lead">الرابط ده مش بيوصل لحاجة. <a href="/">ارجع للحاسبة</a>.</p>
@@ -637,6 +526,7 @@ export function notFoundPage({ user = null }) {
     description: 'الصفحة مش موجودة.',
     body,
     user,
+    csrf,
     active: '',
     scripts: false,
   });
